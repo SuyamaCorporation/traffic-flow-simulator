@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>交通流 シミュレーション</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #0f172a; }
+  canvas { display: block; margin: 0 auto; }
+  input[type=range] { accent-color: #f97316; }
+  .stat { font-family: monospace; }
+</style>
+</head>
+<body class="min-h-screen flex flex-col items-center text-white p-3">
+<h1 class="text-xl font-bold text-orange-300 mb-2">交通流シミュ（Nagel-Schreckenberg）</h1>
+
+<div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3 w-full max-w-xl text-sm">
+  <label class="flex flex-col gap-1">
+    車密度
+    <div class="flex items-center gap-2">
+      <input type="range" id="density" min="5" max="80" value="30" class="flex-1" aria-label="車密度">
+      <span id="densityVal" class="text-orange-300 w-8">30%</span>
+    </div>
+  </label>
+  <label class="flex flex-col gap-1">
+    最大速度
+    <div class="flex items-center gap-2">
+      <input type="range" id="vmax" min="1" max="5" value="3" class="flex-1" aria-label="最大速度">
+      <span id="vmaxVal" class="text-orange-300 w-4">3</span>
+    </div>
+  </label>
+  <label class="flex flex-col gap-1">
+    減速確率 p
+    <div class="flex items-center gap-2">
+      <input type="range" id="prob" min="0" max="100" value="25" class="flex-1" aria-label="減速確率">
+      <span id="probVal" class="text-orange-300 w-8">25%</span>
+    </div>
+  </label>
+</div>
+
+<div class="flex gap-3 mb-3">
+  <button id="startBtn" class="px-4 py-1 bg-green-700 hover:bg-green-600 rounded text-sm font-semibold" aria-label="開始">▶ 開始</button>
+  <button id="stopBtn" class="px-4 py-1 bg-red-700 hover:bg-red-600 rounded text-sm font-semibold" aria-label="停止">⏸ 停止</button>
+  <button id="stepBtn" class="px-4 py-1 bg-blue-700 hover:bg-blue-600 rounded text-sm font-semibold" aria-label="1ステップ">⏭ Step</button>
+  <button id="resetBtn" class="px-4 py-1 bg-gray-700 hover:bg-gray-600 rounded text-sm font-semibold" aria-label="リセット">↺ リセット</button>
+</div>
+
+<div class="flex gap-6 text-xs text-gray-400 mb-3 stat">
+  <span>ステップ: <span id="stepCount" class="text-white">0</span></span>
+  <span>平均速度: <span id="avgSpeed" class="text-white">0.0</span></span>
+  <span>流量: <span id="flow" class="text-white">0.0</span></span>
+</div>
+
+<canvas id="c" width="680" height="380" aria-label="交通流シミュレーションキャンバス"
+  class="rounded-lg border border-gray-700"></canvas>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const ROAD_LEN = 100;
+const HISTORY_ROWS = 60;
+
+let cars = [];
+let history = [];
+let step = 0;
+let running = false;
+let animId = null;
+
+function initCars() {
+  const density = parseInt(document.getElementById('density').value) / 100;
+  const vmax = parseInt(document.getElementById('vmax').value);
+  cars = [];
+  for (let i = 0; i < ROAD_LEN; i++) {
+    if (Math.random() < density) {
+      cars.push({ pos: i, vel: Math.floor(Math.random() * (vmax + 1)) });
+    }
+  }
+  history = [];
+  step = 0;
+  updateStats();
+}
+
+function nsStep() {
+  const vmax = parseInt(document.getElementById('vmax').value);
+  const p = parseInt(document.getElementById('prob').value) / 100;
+  const road = new Array(ROAD_LEN).fill(null);
+  cars.forEach(c => { road[c.pos] = c; });
+
+  cars.forEach(c => {
+    // 1. Accelerate
+    c.vel = Math.min(c.vel + 1, vmax);
+    // 2. Decelerate (gap)
+    let gap = 0;
+    for (let d = 1; d <= vmax; d++) {
+      if (road[(c.pos + d) % ROAD_LEN] !== null) break;
+      gap++;
+    }
+    c.vel = Math.min(c.vel, gap);
+    // 3. Random slowdown
+    if (Math.random() < p && c.vel > 0) c.vel--;
+    // 4. Move
+    c.pos = (c.pos + c.vel) % ROAD_LEN;
+  });
+
+  // Record history
+  const row = new Array(ROAD_LEN).fill(0);
+  cars.forEach(c => { row[c.pos] = c.vel + 1; });
+  history.push([...row]);
+  if (history.length > HISTORY_ROWS) history.shift();
+  step++;
+  updateStats();
+}
+
+function updateStats() {
+  document.getElementById('stepCount').textContent = step;
+  if (cars.length === 0) { document.getElementById('avgSpeed').textContent = '0.0'; document.getElementById('flow').textContent = '0.0'; return; }
+  const avg = cars.reduce((a, c) => a + c.vel, 0) / cars.length;
+  document.getElementById('avgSpeed').textContent = avg.toFixed(2);
+  document.getElementById('flow').textContent = (avg * cars.length / ROAD_LEN).toFixed(3);
+}
+
+function draw() {
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, W, H);
+
+  // Space-time diagram (history)
+  const histH = H * 0.65;
+  const histW = W;
+  const cellW = histW / ROAD_LEN;
+  const cellH = histH / HISTORY_ROWS;
+  const vmax = parseInt(document.getElementById('vmax').value);
+
+  history.forEach((row, ri) => {
+    const y = ri * cellH;
+    row.forEach((v, ci) => {
+      if (v > 0) {
+        const t = (v - 1) / vmax;
+        // Red (slow) to green (fast)
+        const r = Math.floor(255 * (1 - t));
+        const g = Math.floor(255 * t);
+        ctx.fillStyle = `rgb(${r},${g},50)`;
+        ctx.fillRect(ci * cellW, y, cellW - 0.5, cellH - 0.5);
+      }
+    });
+  });
+
+  // Label
+  ctx.fillStyle = 'rgba(255,255,255,0.3)';
+  ctx.font = '10px sans-serif';
+  ctx.fillText('時空間図（赤=遅・緑=速）', 5, 12);
+
+  // Road visualization (bottom)
+  const roadY = histH + 20;
+  const roadH = H - histH - 30;
+  const angle = Math.PI * 2;
+  const rx = W / 2, ry = roadY + roadH / 2;
+  const rr = Math.min(W, roadH * 3) / 2 - 10;
+
+  // Draw road circle
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.arc(rx, ry, rr, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Draw cars on circle
+  cars.forEach(c => {
+    const a = (c.pos / ROAD_LEN) * Math.PI * 2 - Math.PI / 2;
+    const cx = rx + rr * Math.cos(a);
+    const cy = ry + rr * Math.sin(a);
+    const t = c.vel / vmax;
+    const r = Math.floor(255 * (1 - t));
+    const g = Math.floor(255 * t);
+    ctx.fillStyle = `rgb(${r},${g},50)`;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.font = '10px sans-serif';
+  ctx.fillText(`${cars.length} 台`, rx - 16, roadY + roadH / 2 + 4);
+}
+
+function loop() {
+  nsStep();
+  draw();
+  if (running) animId = requestAnimationFrame(loop);
+}
+
+document.getElementById('startBtn').addEventListener('click', () => {
+  if (!running) { running = true; animId = requestAnimationFrame(loop); }
+});
+document.getElementById('stopBtn').addEventListener('click', () => { running = false; if (animId) { cancelAnimationFrame(animId); animId = null; } });
+document.getElementById('stepBtn').addEventListener('click', () => { if (!running) { nsStep(); draw(); } });
+document.getElementById('resetBtn').addEventListener('click', () => { running = false; if (animId) cancelAnimationFrame(animId); initCars(); draw(); });
+
+['density','vmax','prob'].forEach(id => {
+  document.getElementById(id).addEventListener('input', e => {
+    const val = e.target.value;
+    if (id === 'density') document.getElementById('densityVal').textContent = val + '%';
+    else if (id === 'vmax') document.getElementById('vmaxVal').textContent = val;
+    else document.getElementById('probVal').textContent = val + '%';
+    initCars(); draw();
+  });
+});
+
+initCars();
+draw();
+</script>
+</body>
+</html>
